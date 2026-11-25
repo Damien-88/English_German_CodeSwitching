@@ -1,0 +1,66 @@
+{
+  "model_type": "bilstm_crf",
+  "accuracy": 0.9795093016985711,
+  "macro_f1": 0.9810351744695676,
+  "weighted_f1": 0.9795086383403375,
+  "per_class_report": {
+    "DE": {
+      "precision": 0.9733420026007802,
+      "recall": 0.9822834645669292,
+      "f1-score": 0.9777922926192031,
+      "support": 3048.0
+    },
+    "EN": {
+      "precision": 0.9828423438005827,
+      "recall": 0.9733889067008656,
+      "f1-score": 0.9780927835051546,
+      "support": 3119.0
+    },
+    "NEUT": {
+      "precision": 0.9864325618515563,
+      "recall": 0.988009592326139,
+      "f1-score": 0.987220447284345,
+      "support": 1251.0
+    },
+    "accuracy": 0.9795093016985711,
+    "macro avg": {
+      "precision": 0.980872302750973,
+      "recall": 0.981227321197978,
+      "f1-score": 0.9810351744695676,
+      "support": 7418.0
+    },
+    "weighted avg": {
+      "precision": 0.9795441937338221,
+      "recall": 0.9795093016985711,
+      "f1-score": 0.9795086383403375,
+      "support": 7418.0
+    }
+  },
+  "confusion_matrix": [
+    [
+      2994,
+      43,
+      11
+    ],
+    [
+      77,
+      3036,
+      6
+    ],
+    [
+      5,
+      10,
+      1236
+    ]
+  ],
+  "labels": [
+    "DE",
+    "EN",
+    "NEUT"
+  ],
+  "throughput_tokens_per_sec": 12977.109520359447,
+  "total_tokens": 7418,
+  "elapsed_seconds": 0.5716218999586999,
+  "peak_memory_mb": 604.890625,
+  "num_parameters": 354226
+}

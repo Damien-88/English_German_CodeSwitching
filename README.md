@@ -31,14 +31,20 @@ English_German_CodeSwitching/
 │   │   ├── preprocess.py         # Cleans, validates, and splits the raw corpus
 │   │   ├── models/
 │   │   │   ├── __init__.py
-│   │   │   ├── char_cnn.py       # Character-level CNN feature extractor
-│   │   │   └── tcn_tagger.py     # 1D Temporal Convolutional Network sequence tagger
-│   │   ├── train.py              # Training loop with mixed precision & logging
+│   │   │   ├── char_cnn.py            # Character-level CNN feature extractor
+│   │   │   ├── tcn_tagger.py          # 1D Temporal Convolutional Network sequence tagger
+│   │   │   ├── crf.py                 # Linear-chain CRF layer (forward algorithm + Viterbi)
+│   │   │   └── bilstm_crf_tagger.py   # BiLSTM-CRF baseline (RQ1)
+│   │   ├── baselines/
+│   │   │   ├── transformer_dataset.py     # WordPiece dataset/label-alignment for the Transformer baseline
+│   │   │   ├── train_transformer.py       # Fine-tunes a multilingual Transformer (RQ1)
+│   │   │   └── evaluate_transformer.py    # Same metrics/schema as evaluate.py, for direct comparison
+│   │   ├── train.py              # Training loop (--model_type tcn|bilstm_crf), mixed precision & logging
 │   │   └── evaluate.py           # Classification metrics and benchmarking
 │   ├── config.yaml               # Model and training configurations
 │   ├── conftest.py               # Adds src/ to sys.path for pytest
-│   ├── notebooks/                # Exploratory data analysis & error analysis
-│   └── tests/                    # Unit tests for shape checking & padding
+│   ├── notebooks/                # Data EDA, cross-model comparison, and trained-model error analysis
+│   └── tests/                    # Unit tests for shape checking, padding, and the CRF layer
 ├── requirements.txt
 └── README.md
 ```
@@ -139,6 +145,13 @@ The proposed initial architecture uses the following configurations:
 
 The resulting theoretical receptive field is 61 tokens, allowing the model to incorporate information from the current token and up to 60 preceding tokens.
 
+### Baselines (RQ1)
+
+Two baselines share the project's data pipeline and evaluation metrics so results are directly comparable to the 1D-TCN tagger:
+
+- **BiLSTM-CRF (`src/models/bilstm_crf_tagger.py`)**: the same `CharCNN` feature extractor feeding a bidirectional LSTM and a linear-chain CRF decoding layer (`src/models/crf.py`, implemented directly in PyTorch), representing the recurrent architecture class (Huang et al., 2015) the paper contrasts the TCN against.
+- **Transformer (`src/baselines/`)**: fine-tunes a pretrained multilingual Transformer (`distilbert-base-multilingual-cased` by default — a distilled mBERT used in place of full mBERT/tsBERT to keep CPU fine-tuning time tractable) for the same token-classification task via Hugging Face `transformers`.
+
 ---
 
 ## Usage
@@ -197,7 +210,21 @@ To train the 1D-TCN model on preprocessed Denglisch corpus data:
 python src/train.py --data_dir data/processed --epochs 10 --batch_size 64 --lr 1e-3
 ```
 
-The initial training configuration uses 10 epochs, a batch size of 64, a learning rate of 0.001, and the Adam optimizer, all overridable via `config.yaml` or the corresponding CLI flags. Mixed-precision training is enabled automatically on CUDA devices. The checkpoint with the best validation macro-F1 is saved to `../checkpoints/best_tcn.pt` along with the character vocabulary, label map, and architecture hyperparameters needed to reload it. Pass `--no_char_cnn` to run the character-CNN ablation described in RQ2.
+The initial training configuration uses 10 epochs, a batch size of 64, a learning rate of 0.001, and the Adam optimizer, all overridable via `config.yaml` or the corresponding CLI flags. Mixed-precision training is enabled automatically on CUDA devices. The checkpoint with the best validation macro-F1 is saved to `../checkpoints/best_tcn.pt` along with the character vocabulary, label map, and architecture hyperparameters needed to reload it. Pass `--no_char_cnn` to run the character-CNN ablation described in RQ2 (saved separately to `../checkpoints/best_tcn_no_charcnn.pt`).
+
+To train the **BiLSTM-CRF baseline** (RQ1) with the same data pipeline and CLI:
+
+```bash
+python src/train.py --model_type bilstm_crf --data_dir data/processed --epochs 10 --batch_size 64 --lr 1e-3
+```
+
+To fine-tune the **Transformer baseline** (RQ1):
+
+```bash
+python src/baselines/train_transformer.py --data_dir data/processed --epochs 5 --batch_size 16 --lr 2e-5
+```
+
+Transformer fine-tuning uses a much smaller learning rate and fewer epochs than the from-scratch models, matching standard BERT-family fine-tuning practice. The checkpoint (model + tokenizer + `training_metadata.json`) is saved to `../checkpoints/best_transformer/`.
 
 ### Evaluation & Benchmarking
 
@@ -207,6 +234,11 @@ To evaluate token classification performance and measure inference throughput (t
 python src/evaluate.py --checkpoint ../checkpoints/best_tcn.pt --test_data data/processed/test.json
 ```
 
+`evaluate.py` dispatches on the checkpoint's saved `model_type`, so the same command evaluates either the TCN or BiLSTM-CRF checkpoints. For the Transformer baseline, use the matching script:
+
+```bash
+python src/baselines/evaluate_transformer.py --checkpoint ../checkpoints/best_transformer --test_data data/processed/test.json
+```
 
 The evaluation reports:
 
@@ -218,11 +250,11 @@ The evaluation reports:
 - Inference throughput (tokens/sec)
 - Memory consumption (peak GPU memory, or resident set size on CPU)
 
-A full JSON report is also written next to the checkpoint (e.g. `../checkpoints/best_tcn_eval_report.json`) for later comparison across runs/baselines.
+A full JSON report using the same schema across all models is also written next to the checkpoint (e.g. `../checkpoints/best_tcn_eval_report.json`), enabling direct comparison across runs/baselines (see Analysis below).
 
 ### Testing
 
-Unit tests cover tensor shapes, padding/masking behavior, causal-convolution correctness, label mapping, and comment-level data-leakage prevention:
+Unit tests cover tensor shapes, padding/masking behavior, causal-convolution correctness, the CRF layer (non-negative NLL, Viterbi decoding, gradient flow), label mapping, and comment-level data-leakage prevention:
 
 ```bash
 python -m pytest tests
@@ -234,9 +266,11 @@ python -m pytest tests
 
 This section reports what was actually observed when the pipeline was run end-to-end on the
 manually annotated Denglisch Corpus subset (`Manu_corpus_collapsed.csv`), combining the
-exploratory notebooks (`notebooks/data_inspection.ipynb`, `notebooks/data_analysis.ipynb`) with a
-real training/evaluation run. It is purely descriptive; interpretation of what these numbers mean
-for the research questions is left to the Findings/Conclusion/Future Work sections (to follow).
+exploratory/error-analysis notebooks (`notebooks/data_inspection.ipynb`, `notebooks/data_analysis.ipynb`,
+`notebooks/model_error_analysis.ipynb`, `notebooks/model_comparison.ipynb`) with real training/evaluation runs of all four models
+(TCN, char-CNN-ablated TCN, BiLSTM-CRF, Transformer). It is purely descriptive; interpretation of
+what these numbers mean for the research questions is left to the Findings/Conclusion/Future Work
+sections (to follow).
 
 ### Raw Corpus Composition
 
@@ -288,47 +322,43 @@ corpus is a genuine code-switching resource rather than one dominated by monolin
 
 ### Training & Evaluation Results
 
-A full pipeline run (preprocessing → training → evaluation) was executed on CPU with the default
-architecture (4 residual blocks, 128 channels, kernel 3, dilations 1/2/4/8) for 2 of the
-configured 10 epochs, to validate correctness end-to-end rather than to reach a fully converged
-model. Results on the held-out test split (`checkpoints/best_tcn_eval_report.json`):
+Four models were trained and evaluated on the same preprocessed splits with a shared evaluation harness: the full 1D-TCN (10 epochs, the paper's default configuration), the char-CNN-ablated TCN (RQ2, identical config/epochs), a BiLSTM-CRF baseline (RQ1, same char pipeline, 10 epochs), and a fine-tuned multilingual Transformer baseline (RQ1, `distilbert-base-multilingual-cased`, 5 epochs). All numbers below are on the held-out test split; full per-class reports live in `checkpoints/<name>_eval_report.json`, and `notebooks/model_comparison.ipynb` renders all of the comparisons below (plus per-class F1 charts, row-normalized confusion-matrix heatmaps for all four models, and a quality-vs-throughput efficiency-frontier plot) directly from those reports.
 
-| Metric | Value |
-|---|---|
-| Overall accuracy | 95.03% |
-| Macro-F1 | 0.9553 |
-| Weighted-F1 | 0.9502 |
-| DE F1 / EN F1 / NEUT F1 | 0.95 / 0.94 / 0.98 |
-| Inference throughput (CPU) | ~15,063 tokens/sec |
-| Peak resident memory (CPU) | ~631 MB |
+| Model | Accuracy | Macro-F1 | Weighted-F1 | Throughput (tok/s, CPU) | Peak RSS (MB) | Parameters |
+|---|---|---|---|---|---|---|
+| **1D-TCN (full)** | 96.82% | 0.9705 | 0.9682 | **15,681** | 632 | 468,643 |
+| 1D-TCN (no char-CNN, RQ2 ablation) | 94.53% | 0.9532 | 0.9453 | 28,999 | 1,267 | 475,459 |
+| BiLSTM-CRF (RQ1) | **97.95%** | **0.9810** | **0.9795** | 12,977 | 605 | 354,226 |
+| Transformer / DistilmBERT (RQ1) | 98.94% | 0.9892 | 0.9894 | 657 | 903 | 134,736,387 |
 
-Confusion matrix (rows = true, columns = predicted; order `DE, EN, NEUT`):
+**RQ1 — TCN vs. BiLSTM-CRF vs. Transformer:** the Transformer baseline reaches the highest accuracy (98.94%), with BiLSTM-CRF close behind (97.95%) and the TCN slightly lower (96.82%). All three are within ~2 points of each other on quality.
+
+**RQ3 — throughput/memory trade-off:** the TCN's CPU throughput (15,681 tok/s) is **~24x faster** than the Transformer baseline (657 tok/s) for a ~1.2-point accuracy cost, and is also ~21% faster than BiLSTM-CRF at comparable memory. The Transformer has ~287x more parameters than the TCN. This is the trade-off the paper's motivation anticipated: the TCN is not the most accurate model, but it is by far the most throughput-efficient, with BiLSTM-CRF landing in between on both axes.
+
+**RQ2 — character-CNN ablation:** removing the char-CNN costs 2.3 accuracy points / 1.7 macro-F1 points, confirming it provides a real, measurable benefit on top of the backbone. `notebooks/model_error_analysis.ipynb` traces *why*: the ablated model's error rate rises sharply with token length (2.9% for 1–3 characters → 10.5% for 11+ characters) while the full model's stays much flatter (2.0% → 5.0%), and 256 tokens (3.45% of all test tokens, averaging 6.5 characters vs. 4.5 overall) are correctly classified only when the char-CNN is present — concrete evidence the character-level features specifically help with longer, morphologically complex tokens (German compounds, inflected forms) rather than uniformly across all tokens.
+
+Confusion matrix for the full TCN (rows = true, columns = predicted; order `DE, EN, NEUT`):
 
 ```text
           pred DE  pred EN  pred NEUT
-true DE      2924      105         19
-true EN       203     2903         13
-true NEUT      11       18       1222
+true DE      2921      108         19
+true EN        77     3025         17
+true NEUT       4       11       1236
 ```
 
-The dominant error mode is DE↔EN confusion (105 DE tokens predicted as EN, 203 EN tokens predicted
-as DE), while `NEUT` is classified almost perfectly, since punctuation and numbers are rarely
-ambiguous. This is consistent with prior work (Sterner & Teufel, 2023) identifying shared
-vocabulary and code-switch boundaries as the primary difficulty in German-English language
-identification, as opposed to clearly monolingual tokens.
+The dominant error mode is still DE↔EN confusion rather than confusion with `NEUT` (which is classified almost perfectly), consistent with prior work (Sterner & Teufel, 2023) identifying shared vocabulary and code-switch boundaries — not clearly monolingual tokens — as the primary difficulty in German-English language identification. `notebooks/model_error_analysis.ipynb` confirms this directly: tokens sitting at a DE↔EN switch point are far more error-prone (71.96% accuracy) than tokens inside a monolingual run (97.76% accuracy), for both the full and ablated models.
 
-Note: these are preliminary results from a 2-epoch smoke run intended to validate pipeline
-correctness (data flow, loss masking, checkpointing, metric computation); they are not a tuned or
-fully converged result, and no baseline (BiLSTM-CRF/Transformer) or ablation (`--no_char_cnn`)
-comparison has been run yet.
+### Qualitative Analysis of Excluded (Ambiguous) Tokens
+
+`notebooks/data_inspection.ipynb` additionally runs the trained TCN on the 1,354 tokens excluded from training (`M`/`SO` categories) to see how it behaves on inherently ambiguous input it never saw labels for. The model still must commit to one of DE/EN/NEUT at inference time: it predicts `EN` for 735 of 1,108 `SO` (shared-other) tokens and `DE` for 157 of 246 `M` (mixed-morphology) tokens — plausible given the example excluded tokens (`etc`, `PKK`, `EU`, `TV`, `Dr.` for `SO`; blended forms for `M`), but these predictions have no ground truth to validate against and are reported only as a qualitative characterization of model behavior, per the paper's guidance.
 
 ---
 
 ## Research Questions Addressed
 
-- **RQ1**: TCN vs. BiLSTM-CRF vs. Transformer $F_1$-score comparison. *(The 1D-TCN detector in this repository is fully implemented and evaluated; BiLSTM-CRF and Transformer baseline training scripts are the next planned addition for a direct comparison.)*
-- **RQ2**: Impact of character-level CNN extraction on complex word boundaries (e.g., German-English compounds). Use `--no_char_cnn` with `src/train.py` to train the ablated variant for comparison.
-- **RQ3**: Throughput and memory footprint trade-offs on low-latency streaming pipelines, reported by `src/evaluate.py`.
+- **RQ1**: TCN vs. BiLSTM-CRF vs. Transformer $F_1$-score comparison. **Addressed**: Transformer (DistilmBERT) 0.9892 macro-F1 > BiLSTM-CRF 0.9810 > TCN 0.9705 — all three within ~2 points, with the TCN trading some accuracy for throughput (see RQ3). Train via `src/train.py --model_type {tcn,bilstm_crf}` and `src/baselines/train_transformer.py`; see `notebooks/model_comparison.ipynb` for the full visual comparison.
+- **RQ2**: Impact of character-level CNN extraction on complex word boundaries (e.g., German-English compounds). **Addressed**: removing the char-CNN (`--no_char_cnn`) costs 1.7 macro-F1 points overall, with the gap concentrated in longer tokens and 256 test tokens (avg. 6.5 characters) only classified correctly when the char-CNN is present — see `notebooks/model_error_analysis.ipynb`.
+- **RQ3**: Throughput and memory footprint trade-offs on low-latency streaming pipelines. **Addressed**: the TCN is ~24x faster than the Transformer baseline on CPU (15,681 vs. 657 tokens/sec) for a ~2-point accuracy cost, and ~21% faster than BiLSTM-CRF at comparable memory, reported by `src/evaluate.py` / `src/baselines/evaluate_transformer.py` and visualized in `notebooks/model_comparison.ipynb`.
 
 ---
 

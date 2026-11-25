@@ -230,3 +230,8 @@ denglish_tcn_detector/data/processed/*
 !denglish_tcn_detector/data/processed/.gitkeep
 checkpoints/*.pt
 !checkpoints/.gitkeep
+# HuggingFace-style Transformer baseline checkpoints are saved as directories
+# (model weights, tokenizer files) rather than a single .pt file, and the
+# weights alone can run several hundred MB; only the small JSON reports are
+# kept in git.
+checkpoints/best_transformer/

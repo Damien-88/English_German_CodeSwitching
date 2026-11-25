@@ -1,13 +1,17 @@
-"""Training loop for the 1D-TCN English-German code-switching tagger.
+"""Training loop for the Denglisch code-switching taggers.
 
 Implements the training procedure described in the project paper (Section
-4.2, "Model Training"): token-level cross-entropy loss with padding
-positions excluded, the Adam optimizer, mixed-precision training when CUDA is
-available, validation monitoring after every epoch, and checkpointing of the
-best model (by validation macro-F1) to ``checkpoints/``.
+4.2, "Model Training") for the project's main 1D-TCN tagger, and also
+supports the paper's RQ1 BiLSTM-CRF baseline (Huang et al., 2015) via
+``--model_type bilstm_crf`` so both architectures share the same character
+pipeline, checkpoint format, and evaluation harness. Both use token-level
+loss with padding positions excluded, the Adam optimizer, mixed-precision
+training when CUDA is available, and checkpointing of the best model (by
+validation macro-F1) to ``checkpoints/``.
 
 Usage:
     python src/train.py --data_dir data/processed --epochs 10 --batch_size 64 --lr 1e-3
+    python src/train.py --model_type bilstm_crf --data_dir data/processed --epochs 10
 """
 
 import argparse
@@ -27,21 +31,27 @@ from tqdm import tqdm
 
 from dataset import LABEL2ID, PAD_LABEL_ID, DenglischDataset, denglisch_collate_fn
 from models.tcn_tagger import TCNTagger
+from models.bilstm_crf_tagger import BiLSTMCRFTagger
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
+MODEL_TYPES = ("tcn", "bilstm_crf")
+
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train the 1D-TCN Denglisch tagger.")
+    parser = argparse.ArgumentParser(description="Train a Denglisch code-switching tagger.")
+    parser.add_argument("--model_type", type=str, default="tcn", choices=MODEL_TYPES,
+                         help="Which architecture to train: the project's 1D-TCN tagger, or the "
+                              "BiLSTM-CRF baseline used for RQ1.")
     parser.add_argument("--data_dir", type=str, default="data/processed",
                          help="Directory containing train.json, val.json, and char_vocab.json.")
     parser.add_argument("--config", type=str, default="config.yaml",
                          help="Path to the YAML file with model/training hyperparameters.")
     parser.add_argument("--checkpoint_dir", type=str, default="../checkpoints",
                          help="Directory to save model checkpoints.")
-    parser.add_argument("--checkpoint_name", type=str, default="best_tcn.pt",
-                         help="Filename for the best checkpoint.")
+    parser.add_argument("--checkpoint_name", type=str, default=None,
+                         help="Filename for the best checkpoint. Defaults to 'best_<model_type>.pt'.")
     parser.add_argument("--epochs", type=int, default=None, help="Number of training epochs.")
     parser.add_argument("--batch_size", type=int, default=None, help="Training/validation batch size.")
     parser.add_argument("--lr", type=float, default=None, help="Adam learning rate.")
@@ -51,9 +61,12 @@ def parse_args():
     parser.add_argument("--device", type=str, default=None, choices=["cpu", "cuda"],
                          help="Device to train on. Defaults to CUDA if available, else CPU.")
     parser.add_argument("--no_char_cnn", action="store_true",
-                         help="Ablation: disable the character-level CNN feature extractor (RQ2).")
+                         help="Ablation (TCN only): disable the character-level CNN feature extractor (RQ2).")
     parser.add_argument("--num_workers", type=int, default=0, help="DataLoader worker processes.")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.checkpoint_name is None:
+        args.checkpoint_name = f"best_{args.model_type}.pt"
+    return args
 
 
 def load_config(path):
@@ -85,32 +98,88 @@ def resolve_setting(cli_value, cfg, *keys, default=None):
     return node
 
 
-def build_model(cfg, char_vocab_size, use_char_cnn):
+def build_model(cfg, model_type, char_vocab_size, use_char_cnn):
     model_cfg = cfg.get("model", {})
-    return TCNTagger(
-        char_vocab_size=char_vocab_size,
-        num_classes=len(LABEL2ID),
-        char_embed_dim=model_cfg.get("char_embed_dim", 32),
-        char_filter_sizes=tuple(model_cfg.get("char_filter_sizes", [2, 3, 4])),
-        char_num_filters=model_cfg.get("char_num_filters", 64),
-        tcn_channels=model_cfg.get("tcn_channels", 128),
-        tcn_num_blocks=model_cfg.get("tcn_num_blocks", 4),
-        tcn_kernel_size=model_cfg.get("tcn_kernel_size", 3),
-        dropout=model_cfg.get("dropout", 0.2),
-        use_char_cnn=use_char_cnn,
-    )
+    if model_type == "tcn":
+        return TCNTagger(
+            char_vocab_size=char_vocab_size,
+            num_classes=len(LABEL2ID),
+            char_embed_dim=model_cfg.get("char_embed_dim", 32),
+            char_filter_sizes=tuple(model_cfg.get("char_filter_sizes", [2, 3, 4])),
+            char_num_filters=model_cfg.get("char_num_filters", 64),
+            tcn_channels=model_cfg.get("tcn_channels", 128),
+            tcn_num_blocks=model_cfg.get("tcn_num_blocks", 4),
+            tcn_kernel_size=model_cfg.get("tcn_kernel_size", 3),
+            dropout=model_cfg.get("dropout", 0.2),
+            use_char_cnn=use_char_cnn,
+        )
+    if model_type == "bilstm_crf":
+        return BiLSTMCRFTagger(
+            char_vocab_size=char_vocab_size,
+            num_classes=len(LABEL2ID),
+            char_embed_dim=model_cfg.get("char_embed_dim", 32),
+            char_filter_sizes=tuple(model_cfg.get("char_filter_sizes", [2, 3, 4])),
+            char_num_filters=model_cfg.get("char_num_filters", 64),
+            lstm_hidden_dim=model_cfg.get("lstm_hidden_dim", 128),
+            lstm_num_layers=model_cfg.get("lstm_num_layers", 1),
+            dropout=model_cfg.get("dropout", 0.2),
+        )
+    raise ValueError(f"Unknown model_type: {model_type}")
 
 
-def flatten_valid(logits, labels):
-    """Flattens (batch, seq_len, ...) tensors and drops padding positions."""
-    preds = logits.argmax(dim=-1).view(-1)
-    flat_labels = labels.view(-1)
-    valid_mask = flat_labels != PAD_LABEL_ID
-    return preds[valid_mask].cpu().numpy(), flat_labels[valid_mask].cpu().numpy()
+def build_model_config(cfg, model_type, use_char_cnn):
+    model_cfg = cfg.get("model", {})
+    base = {
+        "model_type": model_type,
+        "char_embed_dim": model_cfg.get("char_embed_dim", 32),
+        "char_filter_sizes": list(model_cfg.get("char_filter_sizes", [2, 3, 4])),
+        "char_num_filters": model_cfg.get("char_num_filters", 64),
+        "dropout": model_cfg.get("dropout", 0.2),
+    }
+    if model_type == "tcn":
+        base.update({
+            "tcn_channels": model_cfg.get("tcn_channels", 128),
+            "tcn_num_blocks": model_cfg.get("tcn_num_blocks", 4),
+            "tcn_kernel_size": model_cfg.get("tcn_kernel_size", 3),
+            "use_char_cnn": use_char_cnn,
+        })
+    elif model_type == "bilstm_crf":
+        base.update({
+            "lstm_hidden_dim": model_cfg.get("lstm_hidden_dim", 128),
+            "lstm_num_layers": model_cfg.get("lstm_num_layers", 1),
+        })
+    return base
+
+
+def compute_batch_loss(model, model_type, char_ids, labels, attention_mask, criterion):
+    if model_type == "tcn":
+        logits = model(char_ids, attention_mask=attention_mask)
+        return criterion(logits.view(-1, logits.size(-1)), labels.view(-1))
+    if model_type == "bilstm_crf":
+        return model.loss(char_ids, labels, attention_mask)
+    raise ValueError(f"Unknown model_type: {model_type}")
 
 
 @torch.no_grad()
-def run_validation(model, loader, device, criterion):
+def compute_batch_predictions(model, model_type, char_ids, attention_mask):
+    if model_type == "tcn":
+        logits = model(char_ids, attention_mask=attention_mask)
+        return logits.argmax(dim=-1)
+    if model_type == "bilstm_crf":
+        return model.predict(char_ids, attention_mask)
+    raise ValueError(f"Unknown model_type: {model_type}")
+
+
+def flatten_valid(preds, labels):
+    """Flattens (batch, seq_len) tensors and drops padding positions."""
+    flat_preds = preds.view(-1)
+    flat_labels = labels.view(-1)
+    valid_mask = flat_labels != PAD_LABEL_ID
+    return flat_preds[valid_mask].cpu().numpy(), flat_labels[valid_mask].cpu().numpy()
+
+
+@torch.no_grad()
+def run_validation(model, model_type, loader, device, criterion):
     model.eval()
     total_loss, num_batches = 0.0, 0
     all_preds, all_labels = [], []
@@ -120,13 +189,13 @@ def run_validation(model, loader, device, criterion):
         labels = batch["labels"].to(device)
         attention_mask = batch["attention_mask"].to(device)
 
-        logits = model(char_ids, attention_mask=attention_mask)
-        loss = criterion(logits.view(-1, logits.size(-1)), labels.view(-1))
+        loss = compute_batch_loss(model, model_type, char_ids, labels, attention_mask, criterion)
         total_loss += loss.item()
         num_batches += 1
 
-        preds, flat_labels = flatten_valid(logits, labels)
-        all_preds.append(preds)
+        preds = compute_batch_predictions(model, model_type, char_ids, attention_mask)
+        flat_preds, flat_labels = flatten_valid(preds, labels)
+        all_preds.append(flat_preds)
         all_labels.append(flat_labels)
 
     all_preds = np.concatenate(all_preds) if all_preds else np.array([])
@@ -176,11 +245,15 @@ def main():
     logger.info("Using device: %s", device)
 
     use_char_cnn = not args.no_char_cnn
-    model = build_model(cfg, char_vocab_size=len(char_vocab), use_char_cnn=use_char_cnn).to(device)
-    logger.info(
-        "Model parameters: %d (use_char_cnn=%s, receptive_field=%d tokens)",
-        sum(p.numel() for p in model.parameters()), use_char_cnn, model.receptive_field(),
-    )
+    model = build_model(cfg, args.model_type, char_vocab_size=len(char_vocab), use_char_cnn=use_char_cnn).to(device)
+    num_params = sum(p.numel() for p in model.parameters())
+    if args.model_type == "tcn":
+        logger.info(
+            "Model parameters: %d (use_char_cnn=%s, receptive_field=%d tokens)",
+            num_params, use_char_cnn, model.receptive_field(),
+        )
+    else:
+        logger.info("Model parameters: %d (model_type=%s)", num_params, args.model_type)
 
     optimizer = optim.Adam(model.parameters(), lr=lr)
     criterion = nn.CrossEntropyLoss(ignore_index=PAD_LABEL_ID)
@@ -192,17 +265,7 @@ def main():
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = checkpoint_dir / args.checkpoint_name
 
-    model_cfg = cfg.get("model", {})
-    model_config = {
-        "char_embed_dim": model_cfg.get("char_embed_dim", 32),
-        "char_filter_sizes": list(model_cfg.get("char_filter_sizes", [2, 3, 4])),
-        "char_num_filters": model_cfg.get("char_num_filters", 64),
-        "tcn_channels": model_cfg.get("tcn_channels", 128),
-        "tcn_num_blocks": model_cfg.get("tcn_num_blocks", 4),
-        "tcn_kernel_size": model_cfg.get("tcn_kernel_size", 3),
-        "dropout": model_cfg.get("dropout", 0.2),
-        "use_char_cnn": use_char_cnn,
-    }
+    model_config = build_model_config(cfg, args.model_type, use_char_cnn)
 
     best_val_f1 = -1.0
     history = []
@@ -219,8 +282,7 @@ def main():
 
             optimizer.zero_grad()
             with torch.autocast(device_type=device.type, enabled=use_amp):
-                logits = model(char_ids, attention_mask=attention_mask)
-                loss = criterion(logits.view(-1, logits.size(-1)), labels.view(-1))
+                loss = compute_batch_loss(model, args.model_type, char_ids, labels, attention_mask, criterion)
 
             scaler.scale(loss).backward()
             scaler.step(optimizer)
@@ -231,7 +293,7 @@ def main():
             progress.set_postfix(loss=running_loss / num_batches)
 
         train_loss = running_loss / max(num_batches, 1)
-        val_loss, val_acc, val_macro_f1 = run_validation(model, val_loader, device, criterion)
+        val_loss, val_acc, val_macro_f1 = run_validation(model, args.model_type, val_loader, device, criterion)
 
         logger.info(
             "Epoch %d/%d — train_loss: %.4f | val_loss: %.4f | val_acc: %.4f | val_macro_f1: %.4f",

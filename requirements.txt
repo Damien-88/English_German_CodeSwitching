@@ -8,13 +8,13 @@ tqdm>=4.65.0
 PyYAML>=6.0
 pyarrow>=12.0.0  # Backs pandas' optional --format parquet output in preprocess.py
 psutil>=5.9.0  # CPU resident-memory reporting in evaluate.py
-matplotlib>=3.7.0  # Used by notebooks/data_inspection.ipynb and notebooks/data_analysis.ipynb
+matplotlib>=3.7.0  # Used by notebooks/data_inspection.ipynb, data_analysis.ipynb, and model_error_analysis.ipynb
 pytest>=7.4.0  # Required to run `python -m pytest tests` (see README "Testing")
+transformers>=4.30.0  # Transformer baseline fine-tuning/eval (src/baselines/train_transformer.py, evaluate_transformer.py)
 
-# Optional / planned: not yet imported by any code in this repository, kept
-# for the next planned additions described in the README (RQ1 BiLSTM-CRF /
-# Transformer baselines and seqeval-based span evaluation).
+# Optional / planned: not yet imported by any code in this repository.
+# BiLSTM-CRF (RQ1) is implemented without a third-party CRF package (see
+# src/models/crf.py), so these remain unused for now.
 seqeval>=1.2.2
 datasets>=2.14.0
-transformers>=4.30.0
 accelerate>=0.20.0

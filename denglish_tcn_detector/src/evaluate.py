@@ -1,9 +1,12 @@
-"""Evaluation and benchmarking for the 1D-TCN English-German code-switching tagger.
+"""Evaluation and benchmarking for the Denglisch code-switching taggers.
 
 Implements the evaluation procedure described in the project paper (Section
 4.2, "Evaluation and Baseline Comparisons"): overall accuracy, per-class
 precision/recall/F1, macro-F1, weighted-F1, a confusion matrix, inference
-throughput (tokens/sec), and memory consumption.
+throughput (tokens/sec), and memory consumption. Works with any checkpoint
+produced by ``train.py``, whether it is the project's 1D-TCN tagger or the
+RQ1 BiLSTM-CRF baseline (dispatched via the checkpoint's saved
+``model_config["model_type"]``).
 
 Usage:
     python src/evaluate.py --checkpoint ../checkpoints/best_tcn.pt --test_data data/processed/test.json
@@ -17,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import yaml
 from sklearn.metrics import (
     accuracy_score,
     classification_report,
@@ -26,6 +30,7 @@ from sklearn.metrics import (
 
 from dataset import ID2LABEL, PAD_LABEL_ID, DenglischDataset, denglisch_collate_fn
 from models.tcn_tagger import TCNTagger
+from models.bilstm_crf_tagger import BiLSTMCRFTagger
 from torch.utils.data import DataLoader
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -40,10 +45,13 @@ except ImportError:  # pragma: no cover - exercised only when psutil is missing
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Evaluate a trained 1D-TCN Denglisch tagger.")
+    parser = argparse.ArgumentParser(description="Evaluate a trained Denglisch code-switching tagger.")
     parser.add_argument("--checkpoint", type=str, required=True, help="Path to a checkpoint saved by train.py.")
     parser.add_argument("--test_data", type=str, required=True, help="Path to the test split JSON file.")
-    parser.add_argument("--batch_size", type=int, default=64, help="Evaluation batch size.")
+    parser.add_argument("--config", type=str, default="config.yaml",
+                         help="Path to the YAML file supplying the default evaluation batch size.")
+    parser.add_argument("--batch_size", type=int, default=None,
+                         help="Evaluation batch size. Defaults to config.yaml's evaluation.batch_size, else 64.")
     parser.add_argument("--device", type=str, default=None, choices=["cpu", "cuda"],
                          help="Device to evaluate on. Defaults to CUDA if available, else CPU.")
     parser.add_argument("--report_path", type=str, default=None,
@@ -52,27 +60,51 @@ def parse_args():
     return parser.parse_args()
 
 
+def load_config(path):
+    config_path = Path(path)
+    if config_path.exists():
+        with open(config_path, "r", encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+    return {}
+
+
 def load_model_from_checkpoint(checkpoint_path, device):
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
     model_config = checkpoint["model_config"]
     char_vocab = checkpoint["char_vocab"]
+    model_type = model_config.get("model_type", "tcn")  # older checkpoints predate model_type
 
-    model = TCNTagger(
-        char_vocab_size=len(char_vocab),
-        num_classes=len(checkpoint["label2id"]),
-        char_embed_dim=model_config["char_embed_dim"],
-        char_filter_sizes=tuple(model_config["char_filter_sizes"]),
-        char_num_filters=model_config["char_num_filters"],
-        tcn_channels=model_config["tcn_channels"],
-        tcn_num_blocks=model_config["tcn_num_blocks"],
-        tcn_kernel_size=model_config["tcn_kernel_size"],
-        dropout=model_config["dropout"],
-        use_char_cnn=model_config["use_char_cnn"],
-    )
+    if model_type == "tcn":
+        model = TCNTagger(
+            char_vocab_size=len(char_vocab),
+            num_classes=len(checkpoint["label2id"]),
+            char_embed_dim=model_config["char_embed_dim"],
+            char_filter_sizes=tuple(model_config["char_filter_sizes"]),
+            char_num_filters=model_config["char_num_filters"],
+            tcn_channels=model_config["tcn_channels"],
+            tcn_num_blocks=model_config["tcn_num_blocks"],
+            tcn_kernel_size=model_config["tcn_kernel_size"],
+            dropout=model_config["dropout"],
+            use_char_cnn=model_config["use_char_cnn"],
+        )
+    elif model_type == "bilstm_crf":
+        model = BiLSTMCRFTagger(
+            char_vocab_size=len(char_vocab),
+            num_classes=len(checkpoint["label2id"]),
+            char_embed_dim=model_config["char_embed_dim"],
+            char_filter_sizes=tuple(model_config["char_filter_sizes"]),
+            char_num_filters=model_config["char_num_filters"],
+            lstm_hidden_dim=model_config["lstm_hidden_dim"],
+            lstm_num_layers=model_config["lstm_num_layers"],
+            dropout=model_config["dropout"],
+        )
+    else:
+        raise ValueError(f"Unknown model_type in checkpoint: {model_type}")
+
     model.load_state_dict(checkpoint["model_state_dict"])
     model.to(device)
     model.eval()
-    return model, checkpoint
+    return model, model_type, checkpoint
 
 
 def current_memory_mb():
@@ -85,7 +117,7 @@ def current_memory_mb():
 
 
 @torch.no_grad()
-def run_evaluation(model, loader, device):
+def run_evaluation(model, model_type, loader, device):
     all_preds, all_labels = [], []
     total_tokens = 0
 
@@ -101,8 +133,13 @@ def run_evaluation(model, loader, device):
         labels = batch["labels"].to(device)
         attention_mask = batch["attention_mask"].to(device)
 
-        logits = model(char_ids, attention_mask=attention_mask)
-        preds = logits.argmax(dim=-1)
+        if model_type == "tcn":
+            logits = model(char_ids, attention_mask=attention_mask)
+            preds = logits.argmax(dim=-1)
+        elif model_type == "bilstm_crf":
+            preds = model.predict(char_ids, attention_mask)
+        else:
+            raise ValueError(f"Unknown model_type: {model_type}")
 
         valid_mask = labels != PAD_LABEL_ID
         all_preds.append(preds[valid_mask].cpu().numpy())
@@ -124,15 +161,18 @@ def run_evaluation(model, loader, device):
 
 def main():
     args = parse_args()
+    cfg = load_config(args.config)
+    batch_size = args.batch_size
+    if batch_size is None:
+        batch_size = cfg.get("evaluation", {}).get("batch_size", 64)
+
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     logger.info("Using device: %s", device)
 
-    model, checkpoint = load_model_from_checkpoint(args.checkpoint, device)
+    model, model_type, checkpoint = load_model_from_checkpoint(args.checkpoint, device)
     logger.info(
-        "Loaded checkpoint from epoch %d (val_macro_f1=%.4f, use_char_cnn=%s)",
-        checkpoint.get("epoch", -1),
-        checkpoint.get("val_macro_f1", float("nan")),
-        checkpoint["model_config"]["use_char_cnn"],
+        "Loaded %s checkpoint from epoch %d (val_macro_f1=%.4f)",
+        model_type, checkpoint.get("epoch", -1), checkpoint.get("val_macro_f1", float("nan")),
     )
 
     max_word_len = checkpoint.get("max_word_len", 20)
@@ -140,12 +180,12 @@ def main():
         args.test_data, char_vocab=checkpoint["char_vocab"], max_word_len=max_word_len
     )
     test_loader = DataLoader(
-        test_dataset, batch_size=args.batch_size, shuffle=False,
+        test_dataset, batch_size=batch_size, shuffle=False,
         collate_fn=denglisch_collate_fn, num_workers=args.num_workers,
     )
 
     all_preds, all_labels, total_tokens, elapsed, throughput, peak_memory_mb = run_evaluation(
-        model, test_loader, device
+        model, model_type, test_loader, device
     )
 
     if len(all_labels) == 0:
@@ -180,6 +220,7 @@ def main():
         logger.warning("Memory consumption could not be measured (install psutil for CPU RSS tracking).")
 
     report = {
+        "model_type": model_type,
         "accuracy": accuracy,
         "macro_f1": macro_f1,
         "weighted_f1": weighted_f1,
@@ -190,6 +231,7 @@ def main():
         "total_tokens": total_tokens,
         "elapsed_seconds": elapsed,
         "peak_memory_mb": peak_memory_mb,
+        "num_parameters": sum(p.numel() for p in model.parameters()),
     }
 
     report_path = args.report_path
