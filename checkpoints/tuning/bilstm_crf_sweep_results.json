@@ -1,0 +1,52 @@
+{
+  "results": {
+    "bilstm_lr0.0005": {
+      "lr": 0.0005,
+      "dropout": 0.2,
+      "lstm_hidden_dim": 128,
+      "val_macro_f1": 0.96287580084832
+    },
+    "bilstm_lr0.001": {
+      "lr": 0.001,
+      "dropout": 0.2,
+      "lstm_hidden_dim": 128,
+      "val_macro_f1": 0.9684332760850244
+    },
+    "bilstm_lr0.002": {
+      "lr": 0.002,
+      "dropout": 0.2,
+      "lstm_hidden_dim": 128,
+      "val_macro_f1": 0.9779367227232907
+    },
+    "bilstm_dropout0.1": {
+      "lr": 0.002,
+      "dropout": 0.1,
+      "lstm_hidden_dim": 128,
+      "val_macro_f1": 0.9781771497552278
+    },
+    "bilstm_dropout0.3": {
+      "lr": 0.002,
+      "dropout": 0.3,
+      "lstm_hidden_dim": 128,
+      "val_macro_f1": 0.9769318637383657
+    },
+    "bilstm_hidden64": {
+      "lr": 0.002,
+      "dropout": 0.1,
+      "lstm_hidden_dim": 64,
+      "val_macro_f1": 0.9752620617773675
+    },
+    "bilstm_hidden192": {
+      "lr": 0.002,
+      "dropout": 0.1,
+      "lstm_hidden_dim": 192,
+      "val_macro_f1": 0.9769936534578103
+    }
+  },
+  "best": {
+    "lr": 0.002,
+    "dropout": 0.1,
+    "lstm_hidden_dim": 128,
+    "val_macro_f1": 0.9781771497552278
+  }
+}

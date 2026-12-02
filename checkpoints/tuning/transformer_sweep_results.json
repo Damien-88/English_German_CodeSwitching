@@ -1,0 +1,17 @@
+{
+  "results": {
+    "transformer_lr1e-05": {
+      "lr": 1e-05,
+      "val_macro_f1": 0.9894243294476213
+    },
+    "transformer_lr2e-05": {
+      "lr": 2e-05,
+      "val_macro_f1": 0.9915241792569637
+    },
+    "transformer_lr3e-05": {
+      "lr": 3e-05,
+      "val_macro_f1": 0.9919350650736568
+    }
+  },
+  "best_lr": 3e-05
+}

@@ -63,6 +63,12 @@ def parse_args():
     parser.add_argument("--no_char_cnn", action="store_true",
                          help="Ablation (TCN only): disable the character-level CNN feature extractor (RQ2).")
     parser.add_argument("--num_workers", type=int, default=0, help="DataLoader worker processes.")
+    parser.add_argument("--dropout", type=float, default=None,
+                         help="Override config.yaml's model.dropout (used for hyperparameter tuning).")
+    parser.add_argument("--tcn_channels", type=int, default=None,
+                         help="Override config.yaml's model.tcn_channels (TCN only; hyperparameter tuning).")
+    parser.add_argument("--lstm_hidden_dim", type=int, default=None,
+                         help="Override config.yaml's model.lstm_hidden_dim (BiLSTM-CRF only; hyperparameter tuning).")
     args = parser.parse_args()
     if args.checkpoint_name is None:
         args.checkpoint_name = f"best_{args.model_type}.pt"
@@ -210,6 +216,17 @@ def run_validation(model, model_type, loader, device, criterion):
 def main():
     args = parse_args()
     cfg = load_config(args.config)
+
+    # CLI overrides for hyperparameter tuning: apply on top of config.yaml so
+    # build_model()/build_model_config() (which both read from cfg["model"])
+    # automatically pick up the overridden values without further plumbing.
+    model_cfg = cfg.setdefault("model", {})
+    if args.dropout is not None:
+        model_cfg["dropout"] = args.dropout
+    if args.tcn_channels is not None:
+        model_cfg["tcn_channels"] = args.tcn_channels
+    if args.lstm_hidden_dim is not None:
+        model_cfg["lstm_hidden_dim"] = args.lstm_hidden_dim
 
     seed = resolve_setting(args.seed, cfg, "seed", default=42)
     set_seed(seed)

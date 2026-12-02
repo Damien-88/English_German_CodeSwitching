@@ -226,6 +226,8 @@ python src/baselines/train_transformer.py --data_dir data/processed --epochs 5 -
 
 Transformer fine-tuning uses a much smaller learning rate and fewer epochs than the from-scratch models, matching standard BERT-family fine-tuning practice. The checkpoint (model + tokenizer + `training_metadata.json`) is saved to `../checkpoints/best_transformer/`.
 
+`src/train.py` also accepts `--dropout`, `--tcn_channels` (TCN only), and `--lstm_hidden_dim` (BiLSTM-CRF only) to override `config.yaml` for hyperparameter tuning (see Analysis → Hyperparameter Tuning below); `src/baselines/train_transformer.py`'s `--lr` serves the same purpose for the Transformer baseline.
+
 ### Evaluation & Benchmarking
 
 To evaluate token classification performance and measure inference throughput (tokens/sec):
@@ -346,11 +348,26 @@ true EN        77     3025         17
 true NEUT       4       11       1236
 ```
 
-The dominant error mode is still DE↔EN confusion rather than confusion with `NEUT` (which is classified almost perfectly), consistent with prior work (Sterner & Teufel, 2023) identifying shared vocabulary and code-switch boundaries — not clearly monolingual tokens — as the primary difficulty in German-English language identification. `notebooks/model_error_analysis.ipynb` confirms this directly: tokens sitting at a DE↔EN switch point are far more error-prone (71.96% accuracy) than tokens inside a monolingual run (97.76% accuracy), for both the full and ablated models.
+The dominant error mode is still DE↔EN confusion rather than confusion with `NEUT` (which is classified almost perfectly), consistent with prior work (Sterner & Teufel, 2023) identifying shared vocabulary and code-switch boundaries — not clearly monolingual tokens — as the primary difficulty in German-English language identification. `notebooks/model_error_analysis.ipynb` confirms this directly: tokens sitting at a DE↔EN switch point are far more error-prone (71.96% accuracy) than tokens inside a monolingual run (97.76% accuracy), for both the full and ablated models — and this pattern holds for BiLSTM-CRF (75.39% vs. 99.06%) and the Transformer (94.04% vs. 99.33%) too, confirming switch-boundary difficulty is a property of the task rather than an artifact of any one architecture. The same notebook section also shows the Transformer is dramatically more robust to token length than any from-scratch model (its subword tokenization decomposes long/compound tokens into familiar pretrained pieces), and identifies 78 test tokens (mostly proper nouns and shared vocabulary like *Kita*, *Obama*, *Hacker*, *Ubisoft*) that only the Transformer classifies correctly — concrete evidence of what pretrained multilingual knowledge contributes beyond what either from-scratch architecture learns from this corpus alone.
+
+### Hyperparameter Tuning
+
+The results above use the paper's initial/default configuration for every model. To check whether those defaults were leaving accuracy on the table, a bounded, staged hyperparameter search (learning rate → dropout → width, each stage keeping the previous stage's winner) was run for all four models, scored by validation macro-F1: a reduced-epoch sweep (5 epochs for the from-scratch TCN/BiLSTM-CRF, 2 epochs for the already-fast-converging Transformer) to rank candidates cheaply, then a full retrain of the winning configuration at the normal epoch count. This is reported as an **additional** study — the tuned checkpoints are saved separately (`checkpoints/best_<model>_tuned.pt` / `best_transformer_tuned/`) and do **not** replace the default-config numbers reported above or elsewhere in this README/the notebooks, so none of the previously-documented analysis needs to change.
+
+| Model | Config | Accuracy | Macro-F1 | Best hyperparameters found |
+|---|---|---|---|---|
+| 1D-TCN | default | 96.82% | 0.9705 | `lr=1e-3, dropout=0.2, tcn_channels=128` |
+| 1D-TCN | **tuned** | **97.06%** | **0.9728** | `lr=2e-3, dropout=0.3, tcn_channels=128` |
+| BiLSTM-CRF | default | 97.95% | 0.9810 | `lr=1e-3, dropout=0.2, lstm_hidden_dim=128` |
+| BiLSTM-CRF | **tuned** | **98.44%** | **0.9858** | `lr=2e-3, dropout=0.1, lstm_hidden_dim=128` |
+| Transformer | default | 98.94% | 0.9892 | `lr=2e-5` |
+| Transformer | **tuned** | 99.05% | 0.9897 | `lr=3e-5` |
+
+The three models respond very differently to tuning: the TCN gains modestly (+0.23 macro-F1 points) from a higher learning rate and more dropout; BiLSTM-CRF gains the most (+0.48 points) from a higher learning rate and *less* dropout, closing most of the quality gap with the Transformer baseline while remaining ~21x faster on CPU; the Transformer barely moves (+0.05 points) and its tuned and default runs converge to the same validation macro-F1 (0.9941), indicating it was already near its ceiling on this corpus size regardless of which of the tested learning rates was used. Channel/hidden-dimension width changes did not improve either from-scratch model over the default 128, suggesting the bottleneck for both was optimization (learning rate/regularization) rather than capacity. Full per-config sweep results are saved in `checkpoints/tuning/*_sweep_results.json` for reproducibility.
 
 ### Qualitative Analysis of Excluded (Ambiguous) Tokens
 
-`notebooks/data_inspection.ipynb` additionally runs the trained TCN on the 1,354 tokens excluded from training (`M`/`SO` categories) to see how it behaves on inherently ambiguous input it never saw labels for. The model still must commit to one of DE/EN/NEUT at inference time: it predicts `EN` for 735 of 1,108 `SO` (shared-other) tokens and `DE` for 157 of 246 `M` (mixed-morphology) tokens — plausible given the example excluded tokens (`etc`, `PKK`, `EU`, `TV`, `Dr.` for `SO`; blended forms for `M`), but these predictions have no ground truth to validate against and are reported only as a qualitative characterization of model behavior, per the paper's guidance.
+`notebooks/data_inspection.ipynb` additionally runs the trained TCN on the 1,354 tokens excluded from training (`M`/`SO` categories) to see how it behaves on inherently ambiguous input it never saw labels for. The model still must commit to one of DE/EN/NEUT at inference time: it predicts `EN` for 735 of 1,108 `SO` (shared-other) tokens and `DE` for 157 of 246 `M` (mixed-morphology) tokens — plausible given the example excluded tokens (`etc`, `PKK`, `EU`, `TV`, `Dr.` for `SO`; blended forms for `M`), but these predictions have no ground truth to validate against and are reported only as a qualitative characterization of model behavior.
 
 ---
 

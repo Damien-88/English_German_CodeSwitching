@@ -1,0 +1,52 @@
+{
+  "results": {
+    "tcn_lr0.0005": {
+      "lr": 0.0005,
+      "dropout": 0.2,
+      "tcn_channels": 128,
+      "val_macro_f1": 0.958323483617551
+    },
+    "tcn_lr0.001": {
+      "lr": 0.001,
+      "dropout": 0.2,
+      "tcn_channels": 128,
+      "val_macro_f1": 0.9706361946067074
+    },
+    "tcn_lr0.002": {
+      "lr": 0.002,
+      "dropout": 0.2,
+      "tcn_channels": 128,
+      "val_macro_f1": 0.9746517580484803
+    },
+    "tcn_dropout0.1": {
+      "lr": 0.002,
+      "dropout": 0.1,
+      "tcn_channels": 128,
+      "val_macro_f1": 0.9711837025760355
+    },
+    "tcn_dropout0.3": {
+      "lr": 0.002,
+      "dropout": 0.3,
+      "tcn_channels": 128,
+      "val_macro_f1": 0.9748021115849564
+    },
+    "tcn_channels64": {
+      "lr": 0.002,
+      "dropout": 0.3,
+      "tcn_channels": 64,
+      "val_macro_f1": 0.9733191597735504
+    },
+    "tcn_channels192": {
+      "lr": 0.002,
+      "dropout": 0.3,
+      "tcn_channels": 192,
+      "val_macro_f1": 0.972188950943844
+    }
+  },
+  "best": {
+    "lr": 0.002,
+    "dropout": 0.3,
+    "tcn_channels": 128,
+    "val_macro_f1": 0.9748021115849564
+  }
+}

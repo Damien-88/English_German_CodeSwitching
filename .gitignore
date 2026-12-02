@@ -235,3 +235,10 @@ checkpoints/*.pt
 # weights alone can run several hundred MB; only the small JSON reports are
 # kept in git.
 checkpoints/best_transformer/
+checkpoints/best_transformer_tuned/
+# Intermediate hyperparameter-sweep checkpoints (checkpoints/tuning/) are
+# reproducible via the sweep driver scripts documented in README.md's
+# Hyperparameter Tuning section; only the small per-run history/summary
+# JSON files are kept for reference.
+checkpoints/tuning/*.pt
+checkpoints/tuning/*/
